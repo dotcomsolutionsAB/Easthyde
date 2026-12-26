@@ -3,8 +3,6 @@ session_start();
 
 require '../../vendor/autoload.php';
 require_once '../connect.php';
-require_once '../credit_note/ensure_table.php';
-require_once '../debit_note/ensure_table.php';
 
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -61,61 +59,6 @@ function sundry_sum_by_party($db, $sql) {
 		sundry_add_amount($map, $row['party'] ?? '', $row['amt'] ?? 0);
 	}
 	return $map;
-}
-
-function sundry_apply_journals($db, $start, $end, &$client_debit, &$client_credit, &$supplier_debit, &$supplier_credit, $client_names, $supplier_names) {
-	$esc_start = $db->real_escape_string($start);
-	$esc_end = $db->real_escape_string($end);
-	$result = $db->query("SELECT items FROM journal WHERE `date` BETWEEN '$esc_start' AND '$esc_end'");
-	if (!$result) {
-		return;
-	}
-	while ($row = $result->fetch_assoc()) {
-		$items = json_decode($row['items'] ?? '', true);
-		if (!is_array($items)) {
-			continue;
-		}
-
-		$lines = array();
-		if (isset($items['master']) && is_array($items['master'])) {
-			$len = count($items['master']);
-			for ($i = 0; $i < $len; $i++) {
-				$lines[] = array(
-					'master' => $items['master'][$i] ?? '',
-					'debit' => $items['debit'][$i] ?? 0,
-					'credit' => $items['credit'][$i] ?? 0,
-				);
-			}
-		} else {
-			foreach ($items as $line) {
-				if (!is_array($line)) {
-					continue;
-				}
-				$lines[] = array(
-					'master' => $line['master'] ?? '',
-					'debit' => $line['debit'] ?? 0,
-					'credit' => $line['credit'] ?? 0,
-				);
-			}
-		}
-
-		foreach ($lines as $line) {
-			$master = (string)($line['master'] ?? '');
-			if ($master === '') {
-				continue;
-			}
-			$debit = sundry_amount($line['debit'] ?? 0);
-			$credit = sundry_amount($line['credit'] ?? 0);
-			if (isset($client_names[$master])) {
-				sundry_add_amount($client_debit, $master, $debit);
-				sundry_add_amount($client_credit, $master, $credit);
-			}
-			if (isset($supplier_names[$master])) {
-				sundry_add_amount($supplier_debit, $master, $debit);
-				sundry_add_amount($supplier_credit, $master, $credit);
-			}
-		}
-	}
 }
 
 function sundry_write_sheet($sheet, $title, $fy_label, $as_on_label, $name_header, $outstanding_header, $advance_header, $rows) {
@@ -178,15 +121,6 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $start) || !preg_match('/^\d{4}-\d{2}-\
 	sundry_fail('Financial year session is not set. Please re-login or select a financial year.');
 }
 
-$today = date('Y-m-d');
-$as_on = $end;
-if (strtotime($end) > strtotime($today)) {
-	$as_on = $today;
-}
-if (strtotime($as_on) < strtotime($start)) {
-	$as_on = $start;
-}
-
 $start_month = (int)date('m', strtotime($start));
 if ($start_month > 3 && $start_month <= 12) {
 	$client_start_year = (int)date('Y', strtotime($start));
@@ -202,45 +136,27 @@ $supplier_end_year = (int)date('Y', strtotime($end));
 $supplier_year = $supplier_start_year . '-' . substr((string)$supplier_end_year, 2, 2);
 
 $fy_label = date('d-m-Y', strtotime($start)) . ' to ' . date('d-m-Y', strtotime($end));
-$as_on_label = date('d-m-Y', strtotime($as_on));
-
-ensure_credit_note_table($db);
-ensure_debit_note_table($db);
+$as_on_label = date('d-m-Y', strtotime($end));
 
 $esc_start = $db->real_escape_string($start);
-$esc_as_on = $db->real_escape_string($as_on);
+$esc_end = $db->real_escape_string($end);
 
 $sales = sundry_sum_by_party(
 	$db,
-	"SELECT client_name AS party, SUM(total) AS amt FROM sales_invoice WHERE cancelled = 0 AND (series IS NULL OR series = '' OR series <> 'SECONDARY') AND si_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY client_name"
-);
-$credit_notes = sundry_sum_by_party(
-	$db,
-	"SELECT client AS party, SUM(total) AS amt FROM credit_note WHERE cn_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY client"
+	"SELECT client_name AS party, SUM(total) AS amt FROM sales_invoice WHERE cancelled = 0 AND si_date BETWEEN '$esc_start' AND '$esc_end' GROUP BY client_name"
 );
 $receipts = sundry_sum_by_party(
 	$db,
-	"SELECT client AS party, SUM(amount) AS amt FROM receipts WHERE `date` BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY client"
+	"SELECT client AS party, SUM(amount) AS amt FROM receipts WHERE `date` BETWEEN '$esc_start' AND '$esc_end' GROUP BY client"
 );
 $purchases = sundry_sum_by_party(
 	$db,
-	"SELECT supplier_name AS party, SUM(total) AS amt FROM purchase_invoice WHERE (series IS NULL OR series = '' OR series <> 'SECONDARY') AND pi_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY supplier_name"
-);
-$debit_notes = sundry_sum_by_party(
-	$db,
-	"SELECT supplier AS party, SUM(total) AS amt FROM debit_note WHERE dn_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY supplier"
+	"SELECT supplier_name AS party, SUM(total) AS amt FROM purchase_invoice WHERE pi_date BETWEEN '$esc_start' AND '$esc_end' GROUP BY supplier_name"
 );
 $payments = sundry_sum_by_party(
 	$db,
-	"SELECT supplier AS party, SUM(amount) AS amt FROM payments WHERE `date` BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY supplier"
+	"SELECT supplier AS party, SUM(amount) AS amt FROM payments WHERE `date` BETWEEN '$esc_start' AND '$esc_end' GROUP BY supplier"
 );
-
-$client_journal_debit = array();
-$client_journal_credit = array();
-$supplier_journal_debit = array();
-$supplier_journal_credit = array();
-$client_names = array();
-$supplier_names = array();
 
 $clients = array();
 $client_query = $db->query('SELECT * FROM clients ORDER BY name');
@@ -252,7 +168,6 @@ while ($row = $client_query->fetch_assoc()) {
 	if ($name === '') {
 		continue;
 	}
-	$client_names[$name] = true;
 	$clients[] = $row;
 }
 
@@ -266,21 +181,8 @@ while ($row = $supplier_query->fetch_assoc()) {
 	if ($name === '') {
 		continue;
 	}
-	$supplier_names[$name] = true;
 	$suppliers[] = $row;
 }
-
-sundry_apply_journals(
-	$db,
-	$start,
-	$as_on,
-	$client_journal_debit,
-	$client_journal_credit,
-	$supplier_journal_debit,
-	$supplier_journal_credit,
-	$client_names,
-	$supplier_names
-);
 
 $debtor_rows = array();
 foreach ($clients as $row) {
@@ -289,10 +191,7 @@ foreach ($clients as $row) {
 	$debit = ($opening > 0) ? $opening : 0.0;
 	$credit = ($opening < 0) ? abs($opening) : 0.0;
 	$debit += $sales[$name] ?? 0;
-	$debit += $client_journal_debit[$name] ?? 0;
-	$credit += $credit_notes[$name] ?? 0;
 	$credit += $receipts[$name] ?? 0;
-	$credit += $client_journal_credit[$name] ?? 0;
 
 	$net = sundry_amount($debit - $credit);
 	$outstanding = ($net > 0) ? $net : 0.0;
@@ -315,10 +214,7 @@ foreach ($suppliers as $row) {
 	$credit = $opening;
 	$debit = 0.0;
 	$credit += $purchases[$name] ?? 0;
-	$credit += $supplier_journal_credit[$name] ?? 0;
-	$debit += $debit_notes[$name] ?? 0;
 	$debit += $payments[$name] ?? 0;
-	$debit += $supplier_journal_debit[$name] ?? 0;
 
 	$net = sundry_amount($credit - $debit);
 	$outstanding = ($net > 0) ? $net : 0.0;
