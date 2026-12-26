@@ -3,6 +3,7 @@ session_start();
 
 require '../../vendor/autoload.php';
 require_once '../connect.php';
+require_once '../fy_access.php';
 
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -175,6 +176,20 @@ if (empty($_SESSION['username']) || empty($_SESSION['userlevel'])) {
 
 $start = $_SESSION['start'] ?? '';
 $end = $_SESSION['end'] ?? '';
+
+$fy_param = trim((string)($_REQUEST['fy'] ?? ''));
+if ($fy_param !== '') {
+	if (!preg_match('/^\d{4}-\d{2}$/', $fy_param)) {
+		sundry_fail('Invalid financial year.');
+	}
+	if (($_SESSION['fy_locked'] ?? '0') === '1' && $fy_param !== (string)($_SESSION['allowed_fy'] ?? '')) {
+		sundry_fail('You do not have access to financial year ' . $fy_param . '.', 403);
+	}
+	list($start, $end) = fy_build_date_range_from_label($fy_param);
+	$start = (string)$start;
+	$end = (string)$end;
+}
+
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $start) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $end)) {
 	sundry_fail('Financial year session is not set. Please re-login or select a financial year.');
 }
@@ -325,9 +340,11 @@ sundry_write_sheet(
 
 $spreadsheet->setActiveSheetIndex(0);
 
-$filename = ($series_filter === 'all')
-	? 'sundry_debtors_creditors.xlsx'
-	: 'sundry_debtors_creditors_' . $series_filter . '.xlsx';
+$filename = 'sundry_debtors_creditors_' . $client_year;
+if ($series_filter !== 'all') {
+	$filename .= '_' . $series_filter;
+}
+$filename .= '.xlsx';
 header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 header('Content-Disposition: attachment; filename="' . $filename . '"');
 header('Cache-Control: max-age=0');

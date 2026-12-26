@@ -289,14 +289,44 @@ else
 						</h3>
 					</div>
 				</div>
-				<div class="kt-portlet__body">
-					<p>Download the current outstanding and advance balances for clients and suppliers.</p>
-				</div>
-				<div class="kt-portlet__foot">
-					<a href="../assets/custom/api_excel/sundry_balances.php?series=primary" class="btn btn-brand">Primary</a>
-					<a href="../assets/custom/api_excel/sundry_balances.php?series=secondary" class="btn btn-warning">Secondary</a>
-					<a href="../assets/custom/api_excel/sundry_balances.php?series=all" class="btn btn-success">Primary + Secondary</a>
-				</div>
+				<?php
+					$sundry_years = array();
+					if (($_SESSION['fy_locked'] ?? '0') === '1') {
+						if (!empty($_SESSION['allowed_fy'])) {
+							$sundry_years[] = (string)$_SESSION['allowed_fy'];
+						}
+					} else {
+						$query_sundry_years = $db->query("SELECT year FROM year ORDER BY id DESC");
+						if ($query_sundry_years) {
+							while ($row_sundry_year = $query_sundry_years->fetch_assoc()) {
+								$sundry_years[] = (string)$row_sundry_year['year'];
+							}
+						}
+					}
+					$sundry_selected_year = '';
+					if (!empty($_SESSION['start'])) {
+						$sundry_start_year = (int)date('Y', strtotime($_SESSION['start']));
+						$sundry_selected_year = $sundry_start_year . '-' . substr((string)($sundry_start_year + 1), 2, 2);
+					}
+				?>
+				<form method="get" action="../assets/custom/api_excel/sundry_balances.php">
+					<div class="kt-portlet__body">
+						<p>Download the outstanding and advance balances for clients and suppliers.</p>
+						<div class="form-group">
+							<label>Financial Year</label>
+							<select class="form-control" name="fy">
+								<?php foreach ($sundry_years as $sundry_year) { ?>
+								<option value="<?php echo htmlspecialchars($sundry_year); ?>" <?php echo ($sundry_year === $sundry_selected_year) ? 'selected' : ''; ?>><?php echo htmlspecialchars($sundry_year); ?></option>
+								<?php } ?>
+							</select>
+						</div>
+					</div>
+					<div class="kt-portlet__foot">
+						<button type="submit" name="series" value="primary" class="btn btn-brand">Primary</button>
+						<button type="submit" name="series" value="secondary" class="btn btn-warning">Secondary</button>
+						<button type="submit" name="series" value="all" class="btn btn-success">Primary + Secondary</button>
+					</div>
+				</form>
 			</div>
 			<!--end::Portlet-->
 
