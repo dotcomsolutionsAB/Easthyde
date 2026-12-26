@@ -49,22 +49,80 @@ function sundry_add_amount(&$map, $name, $amount) {
 	$map[$name] = sundry_amount($map[$name] + sundry_amount($amount));
 }
 
-function sundry_sum_by_party($db, $sql) {
+function sundry_is_secondary($series) {
+	return strtoupper(trim((string)$series)) === 'SECONDARY';
+}
+
+function sundry_series_included($series, $filter) {
+	if ($filter === 'all') {
+		return true;
+	}
+	return ($filter === 'secondary') === sundry_is_secondary($series);
+}
+
+function sundry_sum_by_party($db, $sql, $filter) {
 	$map = array();
 	$result = $db->query($sql);
 	if (!$result) {
 		sundry_fail('Could not load balance totals: ' . $db->error, 500);
 	}
 	while ($row = $result->fetch_assoc()) {
+		if (!sundry_series_included($row['series'] ?? '', $filter)) {
+			continue;
+		}
 		sundry_add_amount($map, $row['party'] ?? '', $row['amt'] ?? 0);
 	}
 	return $map;
 }
 
-function sundry_write_sheet($sheet, $title, $fy_label, $as_on_label, $name_header, $outstanding_header, $advance_header, $rows) {
+function sundry_sum_payments($db, $start, $end, $filter) {
+	$pi_series = array();
+	$pi_query = $db->query('SELECT supplier_name, pi_no, series FROM purchase_invoice');
+	if (!$pi_query) {
+		sundry_fail('Could not load purchase invoices: ' . $db->error, 500);
+	}
+	while ($row = $pi_query->fetch_assoc()) {
+		$pi_series[(string)($row['supplier_name'] ?? '') . '|' . (string)($row['pi_no'] ?? '')] = (string)($row['series'] ?? '');
+	}
+
+	$map = array();
+	$esc_start = $db->real_escape_string($start);
+	$esc_end = $db->real_escape_string($end);
+	$result = $db->query("SELECT supplier, amount, purchase_invoice FROM payments WHERE `date` BETWEEN '$esc_start' AND '$esc_end'");
+	if (!$result) {
+		sundry_fail('Could not load payments: ' . $db->error, 500);
+	}
+	while ($row = $result->fetch_assoc()) {
+		$supplier = (string)($row['supplier'] ?? '');
+		$amount = sundry_amount(str_replace(',', '', (string)($row['amount'] ?? 0)));
+		$secondary_amount = 0.0;
+
+		$allocations = json_decode($row['purchase_invoice'] ?? '', true);
+		if (is_array($allocations) && is_array($allocations['pi_no'] ?? null)) {
+			foreach ($allocations['pi_no'] as $i => $pi_no) {
+				$series = $pi_series[$supplier . '|' . (string)$pi_no] ?? '';
+				if (sundry_is_secondary($series)) {
+					$secondary_amount += sundry_amount(str_replace(',', '', (string)($allocations['amount'][$i] ?? 0)));
+				}
+			}
+		}
+		$secondary_amount = min(sundry_amount($secondary_amount), $amount);
+
+		if ($filter === 'secondary') {
+			sundry_add_amount($map, $supplier, $secondary_amount);
+		} elseif ($filter === 'primary') {
+			sundry_add_amount($map, $supplier, $amount - $secondary_amount);
+		} else {
+			sundry_add_amount($map, $supplier, $amount);
+		}
+	}
+	return $map;
+}
+
+function sundry_write_sheet($sheet, $title, $heading, $fy_label, $as_on_label, $name_header, $outstanding_header, $advance_header, $rows) {
 	$sheet->setTitle($title);
 	$sheet->mergeCells('A1:E1');
-	$sheet->setCellValue('A1', $title);
+	$sheet->setCellValue('A1', $heading);
 	$sheet->mergeCells('A2:E2');
 	$sheet->setCellValue('A2', 'Financial Year: ' . $fy_label);
 	$sheet->mergeCells('A3:E3');
@@ -138,25 +196,33 @@ $supplier_year = $supplier_start_year . '-' . substr((string)$supplier_end_year,
 $fy_label = date('d-m-Y', strtotime($start)) . ' to ' . date('d-m-Y', strtotime($end));
 $as_on_label = date('d-m-Y', strtotime($end));
 
+$series_filter = strtolower(trim((string)($_REQUEST['series'] ?? 'all')));
+if (!in_array($series_filter, array('primary', 'secondary', 'all'), true)) {
+	$series_filter = 'all';
+}
+$series_labels = array('primary' => 'Primary', 'secondary' => 'Secondary', 'all' => 'Primary + Secondary');
+$series_label = $series_labels[$series_filter];
+$include_opening = ($series_filter !== 'secondary');
+
 $esc_start = $db->real_escape_string($start);
 $esc_end = $db->real_escape_string($end);
 
 $sales = sundry_sum_by_party(
 	$db,
-	"SELECT client_name AS party, SUM(total) AS amt FROM sales_invoice WHERE cancelled = 0 AND si_date BETWEEN '$esc_start' AND '$esc_end' GROUP BY client_name"
+	"SELECT client_name AS party, series, SUM(total) AS amt FROM sales_invoice WHERE cancelled = 0 AND si_date BETWEEN '$esc_start' AND '$esc_end' GROUP BY client_name, series",
+	$series_filter
 );
 $receipts = sundry_sum_by_party(
 	$db,
-	"SELECT client AS party, SUM(amount) AS amt FROM receipts WHERE `date` BETWEEN '$esc_start' AND '$esc_end' GROUP BY client"
+	"SELECT client AS party, series, SUM(amount) AS amt FROM receipts WHERE `date` BETWEEN '$esc_start' AND '$esc_end' GROUP BY client, series",
+	$series_filter
 );
 $purchases = sundry_sum_by_party(
 	$db,
-	"SELECT supplier_name AS party, SUM(total) AS amt FROM purchase_invoice WHERE pi_date BETWEEN '$esc_start' AND '$esc_end' GROUP BY supplier_name"
+	"SELECT supplier_name AS party, series, SUM(total) AS amt FROM purchase_invoice WHERE pi_date BETWEEN '$esc_start' AND '$esc_end' GROUP BY supplier_name, series",
+	$series_filter
 );
-$payments = sundry_sum_by_party(
-	$db,
-	"SELECT supplier AS party, SUM(amount) AS amt FROM payments WHERE `date` BETWEEN '$esc_start' AND '$esc_end' GROUP BY supplier"
-);
+$payments = sundry_sum_payments($db, $start, $end, $series_filter);
 
 $clients = array();
 $client_query = $db->query('SELECT * FROM clients ORDER BY name');
@@ -187,7 +253,7 @@ while ($row = $supplier_query->fetch_assoc()) {
 $debtor_rows = array();
 foreach ($clients as $row) {
 	$name = (string)$row['name'];
-	$opening = sundry_opening_for_year($row['new_opening_balance'] ?? '', $client_year);
+	$opening = $include_opening ? sundry_opening_for_year($row['new_opening_balance'] ?? '', $client_year) : 0.0;
 	$debit = ($opening > 0) ? $opening : 0.0;
 	$credit = ($opening < 0) ? abs($opening) : 0.0;
 	$debit += $sales[$name] ?? 0;
@@ -210,7 +276,7 @@ foreach ($clients as $row) {
 $creditor_rows = array();
 foreach ($suppliers as $row) {
 	$name = (string)$row['name'];
-	$opening = sundry_opening_for_year($row['new_opening_balance'] ?? '', $supplier_year);
+	$opening = $include_opening ? sundry_opening_for_year($row['new_opening_balance'] ?? '', $supplier_year) : 0.0;
 	$credit = $opening;
 	$debit = 0.0;
 	$credit += $purchases[$name] ?? 0;
@@ -235,6 +301,7 @@ $debtor_sheet = $spreadsheet->getActiveSheet();
 sundry_write_sheet(
 	$debtor_sheet,
 	'Sundry Debtors',
+	'Sundry Debtors - ' . $series_label,
 	$fy_label,
 	$as_on_label,
 	'Client',
@@ -247,6 +314,7 @@ $creditor_sheet = $spreadsheet->createSheet();
 sundry_write_sheet(
 	$creditor_sheet,
 	'Sundry Creditors',
+	'Sundry Creditors - ' . $series_label,
 	$fy_label,
 	$as_on_label,
 	'Supplier',
@@ -257,7 +325,9 @@ sundry_write_sheet(
 
 $spreadsheet->setActiveSheetIndex(0);
 
-$filename = 'sundry_debtors_creditors.xlsx';
+$filename = ($series_filter === 'all')
+	? 'sundry_debtors_creditors.xlsx'
+	: 'sundry_debtors_creditors_' . $series_filter . '.xlsx';
 header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 header('Content-Disposition: attachment; filename="' . $filename . '"');
 header('Cache-Control: max-age=0');

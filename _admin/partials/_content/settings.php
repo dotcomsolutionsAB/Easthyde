@@ -293,7 +293,9 @@ else
 					<p>Download the current outstanding and advance balances for clients and suppliers.</p>
 				</div>
 				<div class="kt-portlet__foot">
-					<a href="../assets/custom/api_excel/sundry_balances.php" class="btn btn-success">Download Excel</a>
+					<a href="../assets/custom/api_excel/sundry_balances.php?series=primary" class="btn btn-brand">Primary</a>
+					<a href="../assets/custom/api_excel/sundry_balances.php?series=secondary" class="btn btn-warning">Secondary</a>
+					<a href="../assets/custom/api_excel/sundry_balances.php?series=all" class="btn btn-success">Primary + Secondary</a>
 				</div>
 			</div>
 			<!--end::Portlet-->
