@@ -280,6 +280,24 @@ else
 			</div>	
 			<!--end::Portlet-->
 
+			<!--begin::Portlet-->
+	   		<div class="kt-portlet kt-portlet--mobile">
+				<div class="kt-portlet__head">
+					<div class="kt-portlet__head-label">
+						<h3 class="kt-portlet__head-title">
+							Sundry Debtors &amp; Creditors
+						</h3>
+					</div>
+				</div>
+				<div class="kt-portlet__body">
+					<p>Download the current outstanding and advance balances for clients and suppliers.</p>
+				</div>
+				<div class="kt-portlet__foot">
+					<a href="../assets/custom/api_excel/sundry_balances.php" class="btn btn-success">Download Excel</a>
+				</div>
+			</div>
+			<!--end::Portlet-->
+
 		</div>
 	</div>
 </div>
