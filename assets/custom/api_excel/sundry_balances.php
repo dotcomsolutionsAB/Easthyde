@@ -3,6 +3,8 @@ session_start();
 
 require '../../vendor/autoload.php';
 require_once '../connect.php';
+require_once '../credit_note/ensure_table.php';
+require_once '../debit_note/ensure_table.php';
 
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -49,40 +51,23 @@ function sundry_add_amount(&$map, $name, $amount) {
 	$map[$name] = sundry_amount($map[$name] + sundry_amount($amount));
 }
 
-function sundry_sum_by_party($db, $sql, $start, $end) {
+function sundry_sum_by_party($db, $sql) {
 	$map = array();
-	$stmt = $db->prepare($sql);
-	if (!$stmt) {
-		sundry_fail('Could not prepare balance query.', 500);
+	$result = $db->query($sql);
+	if (!$result) {
+		sundry_fail('Could not load balance totals: ' . $db->error, 500);
 	}
-	$stmt->bind_param('ss', $start, $end);
-	if (!$stmt->execute()) {
-		$stmt->close();
-		sundry_fail('Could not load balance totals.', 500);
+	while ($row = $result->fetch_assoc()) {
+		sundry_add_amount($map, $row['party'] ?? '', $row['amt'] ?? 0);
 	}
-	$result = $stmt->get_result();
-	if ($result) {
-		while ($row = $result->fetch_assoc()) {
-			sundry_add_amount($map, $row['party'] ?? '', $row['amt'] ?? 0);
-		}
-	}
-	$stmt->close();
 	return $map;
 }
 
 function sundry_apply_journals($db, $start, $end, &$client_debit, &$client_credit, &$supplier_debit, &$supplier_credit, $client_names, $supplier_names) {
-	$stmt = $db->prepare('SELECT items FROM journal WHERE `date` BETWEEN ? AND ?');
-	if (!$stmt) {
-		return;
-	}
-	$stmt->bind_param('ss', $start, $end);
-	if (!$stmt->execute()) {
-		$stmt->close();
-		return;
-	}
-	$result = $stmt->get_result();
+	$esc_start = $db->real_escape_string($start);
+	$esc_end = $db->real_escape_string($end);
+	$result = $db->query("SELECT items FROM journal WHERE `date` BETWEEN '$esc_start' AND '$esc_end'");
 	if (!$result) {
-		$stmt->close();
 		return;
 	}
 	while ($row = $result->fetch_assoc()) {
@@ -131,7 +116,6 @@ function sundry_apply_journals($db, $start, $end, &$client_debit, &$client_credi
 			}
 		}
 	}
-	$stmt->close();
 }
 
 function sundry_write_sheet($sheet, $title, $fy_label, $as_on_label, $name_header, $outstanding_header, $advance_header, $rows) {
@@ -220,41 +204,35 @@ $supplier_year = $supplier_start_year . '-' . substr((string)$supplier_end_year,
 $fy_label = date('d-m-Y', strtotime($start)) . ' to ' . date('d-m-Y', strtotime($end));
 $as_on_label = date('d-m-Y', strtotime($as_on));
 
+ensure_credit_note_table($db);
+ensure_debit_note_table($db);
+
+$esc_start = $db->real_escape_string($start);
+$esc_as_on = $db->real_escape_string($as_on);
+
 $sales = sundry_sum_by_party(
 	$db,
-	"SELECT client_name AS party, SUM(total) AS amt FROM sales_invoice WHERE cancelled = 0 AND (series IS NULL OR series = '' OR series <> 'SECONDARY') AND si_date BETWEEN ? AND ? GROUP BY client_name",
-	$start,
-	$as_on
+	"SELECT client_name AS party, SUM(total) AS amt FROM sales_invoice WHERE cancelled = 0 AND (series IS NULL OR series = '' OR series <> 'SECONDARY') AND si_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY client_name"
 );
 $credit_notes = sundry_sum_by_party(
 	$db,
-	'SELECT client AS party, SUM(total) AS amt FROM credit_note WHERE cn_date BETWEEN ? AND ? GROUP BY client',
-	$start,
-	$as_on
+	"SELECT client AS party, SUM(total) AS amt FROM credit_note WHERE cn_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY client"
 );
 $receipts = sundry_sum_by_party(
 	$db,
-	'SELECT client AS party, SUM(amount) AS amt FROM receipts WHERE `date` BETWEEN ? AND ? GROUP BY client',
-	$start,
-	$as_on
+	"SELECT client AS party, SUM(amount) AS amt FROM receipts WHERE `date` BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY client"
 );
 $purchases = sundry_sum_by_party(
 	$db,
-	"SELECT supplier_name AS party, SUM(total) AS amt FROM purchase_invoice WHERE (series IS NULL OR series = '' OR series <> 'SECONDARY') AND pi_date BETWEEN ? AND ? GROUP BY supplier_name",
-	$start,
-	$as_on
+	"SELECT supplier_name AS party, SUM(total) AS amt FROM purchase_invoice WHERE (series IS NULL OR series = '' OR series <> 'SECONDARY') AND pi_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY supplier_name"
 );
 $debit_notes = sundry_sum_by_party(
 	$db,
-	'SELECT supplier AS party, SUM(total) AS amt FROM debit_note WHERE dn_date BETWEEN ? AND ? GROUP BY supplier',
-	$start,
-	$as_on
+	"SELECT supplier AS party, SUM(total) AS amt FROM debit_note WHERE dn_date BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY supplier"
 );
 $payments = sundry_sum_by_party(
 	$db,
-	'SELECT supplier AS party, SUM(amount) AS amt FROM payments WHERE `date` BETWEEN ? AND ? GROUP BY supplier',
-	$start,
-	$as_on
+	"SELECT supplier AS party, SUM(amount) AS amt FROM payments WHERE `date` BETWEEN '$esc_start' AND '$esc_as_on' GROUP BY supplier"
 );
 
 $client_journal_debit = array();
@@ -265,9 +243,9 @@ $client_names = array();
 $supplier_names = array();
 
 $clients = array();
-$client_query = $db->query('SELECT name, gstin, new_opening_balance FROM clients ORDER BY name');
+$client_query = $db->query('SELECT * FROM clients ORDER BY name');
 if (!$client_query) {
-	sundry_fail('Could not load clients.', 500);
+	sundry_fail('Could not load clients: ' . $db->error, 500);
 }
 while ($row = $client_query->fetch_assoc()) {
 	$name = (string)($row['name'] ?? '');
@@ -279,9 +257,9 @@ while ($row = $client_query->fetch_assoc()) {
 }
 
 $suppliers = array();
-$supplier_query = $db->query('SELECT name, gstin, new_opening_balance FROM suppliers ORDER BY name');
+$supplier_query = $db->query('SELECT * FROM suppliers ORDER BY name');
 if (!$supplier_query) {
-	sundry_fail('Could not load suppliers.', 500);
+	sundry_fail('Could not load suppliers: ' . $db->error, 500);
 }
 while ($row = $supplier_query->fetch_assoc()) {
 	$name = (string)($row['name'] ?? '');
